@@ -4,97 +4,97 @@
 
 <h1 align="center">Grammatik</h1>
 
-<p align="center">Локальный помощник по грамматике и стилю в духе Grammarly. Работает в любом приложении, полностью офлайн, на C++ и llama.cpp.</p>
+<p align="center">A local, Grammarly-style grammar and style assistant. It works in any app, runs fully offline, and is built with C++ and llama.cpp.</p>
 
 ---
 
-## Как это работает
+## How it works
 
-1. Вы печатаете в любом текстовом поле: мессенджер, браузер, почта, Блокнот.
-2. Рядом со строкой появляется значок <img src="assets/logo-64.png" width="16">:
-   - янтарная точка — идёт проверка;
-   - красный кружок с числом — сколько найдено правок;
-   - зелёная точка — ошибок нет.
-3. Хоткей или клик по значку показывает список правок; дальше хоткеями применяете или пропускаете их.
+1. Type in any text field: a messenger, a browser, email, Notepad.
+2. A badge <img src="assets/logo-64.png" width="16"> appears next to the line:
+   - amber dot: checking;
+   - red bubble with a number: how many suggestions were found;
+   - green dot: no issues.
+3. Press a hotkey or click the badge to see the suggestions, then apply or skip them with hotkeys.
 
-| Действие | Хоткей по умолчанию |
+| Action | Default hotkey |
 |---|---|
-| Показать/скрыть правки | `Ctrl+Alt+G` (или клик по значку) |
-| Применить **все** правки | `Ctrl+Alt+Enter` |
-| Применить текущую и перейти к следующей | `Ctrl+Alt+→` |
-| Пропустить текущую | `Ctrl+Alt+↓` |
-| Переформулировать выделенное (или всё поле); повторное нажатие — следующий стиль | `Ctrl+Alt+R` |
-| Закрыть попап | `Esc` |
+| Show/hide suggestions | `Ctrl+Alt+G` (or click the badge) |
+| Apply **all** suggestions | `Ctrl+Alt+Enter` |
+| Apply the current suggestion and move to the next | `Ctrl+Alt+→` |
+| Skip the current suggestion | `Ctrl+Alt+↓` |
+| Rewrite the selection (or the whole field); press again for the next style | `Ctrl+Alt+R` |
+| Close the popup | `Esc` |
 
-Хоткеи применения и пропуска регистрируются только когда есть что применять, поэтому в остальное время они не перехватывают сочетания у других программ.
+The apply and skip hotkeys are registered only while there is something to apply, so the rest of the time they don't steal key combinations from other programs.
 
-Правки вводятся через выделение и печать, а не подменой всего текста, поэтому **Ctrl+Z в приложении их откатывает**. Стили переформулировки: Formal, Casual, Friendly, Concise, Business, Clear.
+Edits are typed in by selecting and typing, not by replacing the whole text, so **Ctrl+Z in the app undoes them**. Rewrite styles: Formal, Casual, Friendly, Concise, Business, Clear.
 
-Языки: английский и польский. Язык определяется автоматически, модель никогда не переводит текст.
+Languages: English and Polish. The language is detected automatically, and the model never translates the text.
 
-## Модели
+## Models
 
-Нужна одна GGUF-модель в папке `models/`. Скачать её можно из меню в трее: **Model → Download**.
+You need one GGUF model in the `models/` folder. You can download one from the tray menu: **Model → Download**.
 
-| Модель | Размер | Для чего |
+| Model | Size | Use it for |
 |---|---|---|
-| **Gemma 4 E4B** (по умолчанию) | 5.0 ГБ | Лучший баланс: ~0.7 с на предложение даже на CPU, хорошо и EN, и PL |
-| Qwen3.5 4B | 2.7 ГБ | Точнее всех на EN, но в ~3 раза медленнее |
-| Gemma 4 E2B | 3.1 ГБ | Слабые ноутбуки |
-| Bielik 4.5B v3 | 5.0 ГБ | Специализирована на польском |
-| Bielik 11B v3.2 | 6.7 ГБ | Лучшее качество PL, нужна GPU 8+ ГБ |
-| Qwen3.5 9B | 5.7 ГБ | Лучшие переформулировки, GPU 8+ ГБ |
-| Gemma 4 12B | 7.1 ГБ | Максимальное качество, GPU 10+ ГБ |
+| **Gemma 4 E4B** (default) | 5.0 GB | Best balance: ~0.7 s per sentence even on CPU, good at both EN and PL |
+| Qwen3.5 4B | 2.7 GB | Most accurate on EN, but ~3x slower |
+| Gemma 4 E2B | 3.1 GB | Low-end laptops |
+| Bielik 4.5B v3 | 5.0 GB | Specialized for Polish |
+| Bielik 11B v3.2 | 6.7 GB | Best Polish quality, needs a GPU with 8+ GB |
+| Qwen3.5 9B | 5.7 GB | Best rewrites, GPU with 8+ GB |
+| Gemma 4 12B | 7.1 GB | Highest quality, GPU with 10+ GB |
 
-Замеры на CPU (20 потоков, без GPU) по корпусу из `tests/corpus`:
+CPU benchmarks (20 threads, no GPU) on the corpus in `tests/corpus`:
 
-| Модель | EN точно | PL точно | Время на предложение |
+| Model | EN exact | PL exact | Time per sentence |
 |---|---|---|---|
-| Gemma 4 E4B | 13/15 | 11/13 | ~0.7–1.1 с |
-| Qwen3.5 4B | 15/15 | 11/13 | ~2.4–3.3 с |
+| Gemma 4 E4B | 13/15 | 11/13 | ~0.7–1.1 s |
+| Qwen3.5 4B | 15/15 | 11/13 | ~2.4–3.3 s |
 
-### Как приложение бережёт ресурсы
+### How it saves resources
 
-- Модель загружается при первой проверке и выгружается после 10 минут простоя (`idleUnloadMinutes`).
-- Инференс идёт в потоке с пониженным приоритетом, используется половина ядер.
-- Текст проверяется по предложениям с кэшем: пока вы печатаете, в модель уходит только редактируемое предложение.
-- Проверка запускается через 700 мс после паузы в наборе; устаревшие запросы отменяются.
-- Общий системный промпт лежит в KV-кэше и не пересчитывается.
-- В простое процесс не нагружает CPU: опрос UI Automation раз в 200 мс.
+- The model loads on the first check and unloads after 10 idle minutes (`idleUnloadMinutes`).
+- Inference runs on a below-normal-priority thread and uses half of the cores.
+- Text is checked sentence by sentence with a cache: while you type, only the sentence you are editing goes to the model.
+- A check starts 700 ms after you pause typing; stale requests are cancelled.
+- The shared system prompt stays in the KV cache and isn't recomputed.
+- When idle, the process barely uses the CPU: it polls UI Automation every 200 ms.
 
-## Сборка
+## Building
 
-Требования: Windows 10/11, Visual Studio 2022, CMake ≥ 3.21.
+Requirements: Windows 10/11, Visual Studio 2022, CMake ≥ 3.21.
 
 ```powershell
-git clone --recursive <repo> grammatik
+git clone --recursive https://github.com/midnightspecia1/grammatik.git
 cd grammatik
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release --parallel
 .\build\Release\grammatik.exe
 ```
 
-GPU-ускорение:
+GPU acceleration:
 
-- Vulkan: `-DGRAMMATIK_VULKAN=ON`, нужен Vulkan SDK 1.4+ с SPIRV-Headers.
-- CUDA: `-DGRAMMATIK_CUDA=ON`, нужен CUDA Toolkit.
+- Vulkan: `-DGRAMMATIK_VULKAN=ON`, requires Vulkan SDK 1.4+ with SPIRV-Headers.
+- CUDA: `-DGRAMMATIK_CUDA=ON`, requires the CUDA Toolkit.
 
-Без GPU всё работает на CPU.
+Without a GPU everything runs on the CPU.
 
-### Проверка без UI
+### Testing without the UI
 
 ```powershell
-.\build\Release\grammatik-tests.exe                                        # unit-тесты
-.\build\Release\grammatik-cli.exe --hw                                     # железо и рекомендуемая модель
-.\build\Release\grammatik-cli.exe --models                                 # каталог моделей
+.\build\Release\grammatik-tests.exe                                        # unit tests
+.\build\Release\grammatik-cli.exe --hw                                     # hardware info and recommended model
+.\build\Release\grammatik-cli.exe --models                                 # model catalog
 echo "i has went home" | .\build\Release\grammatik-cli.exe -m models\gemma-4-E4B-it-Q4_K_M.gguf
 echo "hey send me the file asap" | .\build\Release\grammatik-cli.exe -m models\gemma-4-E4B-it-Q4_K_M.gguf --rewrite formal
 .\build\Release\grammatik-cli.exe -m models\gemma-4-E4B-it-Q4_K_M.gguf --corpus tests\corpus\pl.tsv
 ```
 
-## Настройки
+## Settings
 
-Файл `%APPDATA%\Grammatik\config.json` открывается из трея: **Settings**, затем **Reload settings**.
+Open `%APPDATA%\Grammatik\config.json` from the tray menu (**Settings**), then choose **Reload settings**.
 
 ```json
 {
@@ -120,31 +120,31 @@ echo "hey send me the file asap" | .\build\Release\grammatik-cli.exe -m models\g
 }
 ```
 
-Поля паролей пропускаются всегда.
+Password fields are always skipped.
 
-## Архитектура
+## Architecture
 
 ```
-src/core/            кроссплатформенное ядро (без зависимостей от ОС)
-  LlmEngine          обёртка llama.cpp: jinja-шаблоны чата, переиспользование KV-кэша, отмена
-  CorrectionService  разбивка на предложения, кэш, промпты, фильтр «неправдоподобных» ответов
-  TextDiff           пословный diff «оригинал → исправление» → список правок
-  SuggestionSession  применить все / текущую / пропустить, пересчёт смещений
+src/core/            cross-platform core (no OS dependencies)
+  LlmEngine          llama.cpp wrapper: jinja chat templates, KV cache reuse, cancellation
+  CorrectionService  sentence splitting, cache, prompts, filter for implausible model output
+  TextDiff           word-level diff "original -> corrected" -> list of edits
+  SuggestionSession  apply all / apply current / skip, offset tracking
   Prompts, LangDetect, SentenceSplitter, Config, ModelCatalog, HardwareProbe
-src/platform/win/    Windows-слой
-  UiaService         UI Automation: поле в фокусе, каретка, применение правок (отдельный MTA-поток)
-  Overlay            значок у строки и попап (GDI/GDI+, никогда не забирают фокус)
+src/platform/win/    Windows layer
+  UiaService         UI Automation: focused field, caret, applying edits (dedicated MTA thread)
+  Overlay            badge next to the line and the popup (GDI/GDI+, never take focus)
   Hotkeys, TrayIcon, WinUtil
-src/app/             склейка: App (UI-поток), Worker (поток инференса)
-tools/grammatik-cli  CLI для проверки моделей и промптов
+src/app/             glue: App (UI thread), Worker (inference thread)
+tools/grammatik-cli  CLI for testing models and prompts
 ```
 
-Модель возвращает исправленный текст целиком, а правки вычисляет diff на C++. Малые модели надёжнее переписывают текст, чем называют точные смещения ошибок.
+The model returns the whole corrected text, and the edits are computed by a C++ diff. Small models are more reliable at rewriting text than at reporting exact error offsets.
 
-Linux и macOS: ядро уже кроссплатформенное, нужно реализовать `platform/` (AT-SPI или Accessibility API).
+Linux and macOS: the core is already cross-platform; what's missing is an implementation of `platform/` (AT-SPI or the Accessibility API).
 
-## Ограничения
+## Limitations
 
-- Работает в приложениях, которые поддерживают UI Automation: Win32-поля, WinUI/UWP, Chromium/Electron (Chrome, Edge, Slack, Discord, VS Code), Office, Telegram Desktop. В Firefox поддержка UIA частичная.
-- Если у поля нет TextPattern, правки применяются заменой всего значения, и Ctrl+Z может не сработать.
-- Тексты длиннее `maxTextLength` автоматически не проверяются; их можно выделить и переформулировать.
+- Works in apps that support UI Automation: Win32 fields, WinUI/UWP, Chromium/Electron (Chrome, Edge, Slack, Discord, VS Code), Office, Telegram Desktop. UIA support in Firefox is partial.
+- If a field has no TextPattern, edits replace the whole value, and Ctrl+Z may not work.
+- Texts longer than `maxTextLength` aren't checked automatically; you can select a part and rewrite it.
