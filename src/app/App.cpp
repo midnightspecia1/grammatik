@@ -7,6 +7,7 @@
 #include "platform/win/WinUtil.h"
 
 #include <shellapi.h>
+#include <windowsx.h>
 #include <urlmon.h>
 
 #include <algorithm>
@@ -87,13 +88,17 @@ bool App::init(HINSTANCE inst) {
     badge_.create(inst, [this] {
         if (popup_.visible()) hidePopup(); else showPopup();
     });
+    underlines_.create(inst);
     popup_.create(inst, [this](int i) {
         if (rewrite_.active) return;
-        session_.select((size_t)i);
+        auto rows = popupSuggestions();   // popup rows -> session indices
+        if (i < 0 || (size_t)i >= rows.size()) return;
+        session_.select(rows[(size_t)i]);
         applyCurrent();
     });
 
     hotkeys_ = std::make_unique<Hotkeys>(hwnd_);
+    clicks_ = std::make_unique<ClickWatcher>(hwnd_, MsgClick);
     worker_ = std::make_unique<Worker>([this](std::unique_ptr<WorkerEvent> ev) {
         PostMessageW(hwnd_, MsgWorker, 0, (LPARAM)ev.release());
     });
@@ -125,6 +130,7 @@ int App::run() {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    clicks_.reset();
     uia_.reset();
     worker_.reset();
     hotkeys_.reset();
@@ -160,6 +166,8 @@ void App::applyConfig() {
     for (auto& a : cfg_.ignoredApps) ignored.push_back(utf8ToW(a));
     uia_->setIgnoredApps(ignored);
     uia_->setMaxTextLength(cfg_.maxTextLength);
+    badge_.setScale((float)cfg_.badgeScale);
+    if (badge_.visible()) refreshBadge();
 
     EngineParams ep;
     ep.modelPath = wToUtf8(resolveModelPath());
@@ -214,8 +222,10 @@ LRESULT App::handle(UINT m, WPARAM w, LPARAM l) {
         case MsgUia + 0: onSnapshot(std::unique_ptr<FieldSnapshot>((FieldSnapshot*)l)); return 0;
         case MsgUia + 1: onApplyResult(std::unique_ptr<ApplyResult>((ApplyResult*)l)); return 0;
         case MsgUia + 2: onSelection(std::unique_ptr<SelectionInfo>((SelectionInfo*)l)); return 0;
+        case MsgUia + 3: onUnderlineRects(std::unique_ptr<UnderlineRects>((UnderlineRects*)l)); return 0;
         case MsgWorker: onWorker(std::unique_ptr<WorkerEvent>((WorkerEvent*)l)); return 0;
         case WM_HOTKEY: onHotkey((int)w); return 0;
+        case MsgClick: onClick({GET_X_LPARAM(l), GET_Y_LPARAM(l)}); return 0;
         case WM_TIMER:
             if (w == TimerDebounce) onDebounce();
             else if (w == TimerIdle) onIdleTimer();
@@ -251,7 +261,8 @@ LRESULT App::handle(UINT m, WPARAM w, LPARAM l) {
 RECT App::badgeAnchor() const {
     const FieldSnapshot& f = *field_;
     float scale = dpiScaleAt({f.fieldRect.right, f.fieldRect.bottom});
-    int badge = (int)(kBadgeSizeDip * scale), gap = (int)(6 * scale), inset = (int)(4 * scale);
+    int badge = badge_.outerSize(scale), logo = badge_.logoSize(scale);
+    int gap = (int)(6 * scale), inset = (int)(4 * scale);
     RECT a{};
     // The badge sits at the right edge of the field, on the line where the caret is.
     a.right = f.fieldRect.right - badge - gap - inset;
@@ -261,7 +272,7 @@ RECT App::badgeAnchor() const {
         a.bottom = f.caretRect.bottom;
     } else {
         a.bottom = f.fieldRect.bottom - inset;
-        a.top = a.bottom - badge;
+        a.top = a.bottom - logo;
     }
     a.left = a.right - 1;
     return a;
@@ -279,6 +290,7 @@ void App::onSnapshot(std::unique_ptr<FieldSnapshot> snap) {
         hidePopup();
         rewrite_ = RewriteState{};
         updateActionHotkeys();
+        updateUnderlines();
         return;
     }
     const bool newField = !field_ || field_->fieldId != snap->fieldId;
@@ -291,6 +303,7 @@ void App::onSnapshot(std::unique_ptr<FieldSnapshot> snap) {
 
     if (!cfg_.enabled) {
         badge_.hide();
+        updateUnderlines();
         return;
     }
     if (newField) {
@@ -370,6 +383,7 @@ void App::onWorker(std::unique_ptr<WorkerEvent> ev) {
                 log("check failed: %s", ev->check.error.c_str());
             } else {
                 lastError_.clear();
+                if (focus_) hidePopup();
                 session_ = SuggestionSession(ev->text, std::move(ev->check.suggestions));
                 sessionFieldId_ = ev->fieldId;
                 sessionValid_ = true;
@@ -400,6 +414,7 @@ void App::onWorker(std::unique_ptr<WorkerEvent> ev) {
 // ---------------------------------------------------------------- UI state
 
 void App::refreshBadge() {
+    updateUnderlines();
     if (!field_ || !cfg_.enabled || isBlank(field_->text)) {
         badge_.hide();
         return;
@@ -414,6 +429,118 @@ void App::refreshBadge() {
     else if (field_->tooLong) st = BadgeState::Error;
     else st = BadgeState::Checking;
     badge_.show(badgeAnchor(), st, count);
+}
+
+// Sends the pending suggestions' ranges to the UIA thread, which reports back
+// where they are on screen (onUnderlineRects). Only while the field still holds
+// exactly the text the suggestions were computed for.
+void App::updateUnderlines() {
+    std::vector<std::pair<size_t, size_t>> ranges;
+    std::vector<size_t> suggestion;
+    const bool on = cfg_.enabled && cfg_.underlines && field_ && field_->hasTextPattern && sessionMatchesField() &&
+                    field_->text == session_.text();
+    if (on) {
+        const auto& text = session_.text();
+        const auto& items = session_.suggestions();
+        for (size_t i = 0; i < items.size() && ranges.size() < 50; ++i) {
+            if (!session_.isPending(i)) continue;
+            size_t s = std::min(items[i].edit.start, text.size());
+            size_t e = std::min(s + items[i].edit.length, text.size());
+            while (s < e && isSpace(text[s])) ++s;
+            while (e > s && isSpace(text[e - 1])) --e;
+            if (s == e) {
+                // Pure insertion (e.g. a missing comma) or a whitespace fix:
+                // underline the word just before it, or else the one after.
+                if (s > 0 && !isSpace(text[s - 1])) {
+                    e = s;
+                    while (s > 0 && !isSpace(text[s - 1])) --s;
+                } else {
+                    while (s < text.size() && isSpace(text[s])) ++s;
+                    e = s;
+                    while (e < text.size() && !isSpace(text[e])) ++e;
+                }
+                if (s == e) continue;
+            }
+            ranges.emplace_back(s, e - s);
+            suggestion.push_back(i);
+        }
+    }
+    if (ranges.empty()) {
+        underlines_.hide();
+        underlineRects_.clear();
+        underlineRange_.clear();
+        updateClickWatcher();
+    }
+    const uint64_t fieldId = ranges.empty() ? 0 : field_->fieldId;
+    if (fieldId == underline_.fieldId && ranges == underline_.ranges &&
+        (ranges.empty() || underline_.text == session_.text()))
+        return;
+    underline_.fieldId = fieldId;
+    underline_.ranges = ranges;
+    underline_.suggestion = std::move(suggestion);
+    // positions of the previous request no longer apply
+    underlineRects_.clear();
+    underlineRange_.clear();
+    updateClickWatcher();
+    underline_.text = ranges.empty() ? std::u16string() : session_.text();
+    underline_.generation = uia_->setUnderlines(fieldId, underline_.text, std::move(ranges));
+}
+
+void App::onUnderlineRects(std::unique_ptr<UnderlineRects> r) {
+    if (r->generation != underline_.generation) return;   // superseded request
+    if (underline_.ranges.empty() || !field_ || r->fieldId != field_->fieldId || r->fieldId != underline_.fieldId) {
+        underlines_.hide();
+        underlineRects_.clear();
+        underlineRange_.clear();
+    } else {
+        underlines_.show(r->rects);
+        underlineRects_ = std::move(r->rects);
+        underlineRange_ = std::move(r->range);
+    }
+    updateClickWatcher();
+}
+
+// The mouse hook is installed only while there is something to click:
+// underlines on screen, or a single-suggestion popup to close on a click elsewhere.
+void App::updateClickWatcher() {
+    if (!clicks_) return;
+    const bool want = cfg_.enabled && (!underlineRects_.empty() || (focus_ && popup_.visible()));
+    if (want) clicks_->start();
+    else clicks_->stop();
+}
+
+// A click anywhere on screen. The click itself has already gone to the app
+// below (the underline layer is click-through), so the caret moves there too.
+void App::onClick(POINT pt) {
+    RECT pr = popup_.rect(), br = badge_.rect();
+    if ((popup_.visible() && PtInRect(&pr, pt)) || (badge_.visible() && PtInRect(&br, pt))) return;
+    for (size_t i = 0; i < underlineRects_.size() && i < underlineRange_.size(); ++i) {
+        RECT r = underlineRects_[i];
+        InflateRect(&r, 1, 2);
+        if (!PtInRect(&r, pt) || underlineRange_[i] >= underline_.suggestion.size()) continue;
+        size_t s = underline_.suggestion[underlineRange_[i]];
+        if (!sessionMatchesField() || field_->text != session_.text() || !session_.isPending(s)) return;
+        rewrite_ = RewriteState{};
+        focus_ = s;
+        session_.select(s);
+        popup_.show(underlineRects_[i], buildPopupModel(), true);
+        updateActionHotkeys();
+        updateClickWatcher();
+        return;
+    }
+    if (focus_ && popup_.visible()) hidePopup();
+}
+
+// Session indices of the suggestions the popup lists, in row order.
+std::vector<size_t> App::popupSuggestions() const {
+    std::vector<size_t> rows;
+    if (focus_) {
+        if (session_.isPending(*focus_)) rows.push_back(*focus_);
+        return rows;
+    }
+    for (size_t i = 0; i < session_.suggestions().size(); ++i)
+        if (session_.isPending(i)) rows.push_back(i);
+    return rows;
 }
 
 PopupModel App::buildPopupModel() const {
@@ -466,11 +593,23 @@ PopupModel App::buildPopupModel() const {
         return m;
     }
     m.mode = PopupModel::Suggestions;
-    m.title = std::to_wstring(pending) + (pending == 1 ? L" suggestion" : L" suggestions");
     auto cur = session_.currentIndex();
     const auto& items = session_.suggestions();
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (!session_.isPending(i)) continue;
+    if (focus_ && session_.isPending(*focus_)) {
+        const auto& s = items[*focus_];
+        m.title = utf8ToW(kindName(s.kind));
+        PopupItem it;
+        it.original = toW(s.original);
+        it.replacement = toW(s.edit.replacement);
+        it.kind = m.title;
+        it.current = true;
+        m.items.push_back(std::move(it));
+        m.hints.push_back(L"Click or " + hotkeyLabel(hk.applyCurrent) + L"  apply   \x00B7   " + hotkeyLabel(hk.skipCurrent) +
+                          L"  skip   \x00B7   Esc  close");
+        return m;
+    }
+    m.title = std::to_wstring(pending) + (pending == 1 ? L" suggestion" : L" suggestions");
+    for (size_t i : popupSuggestions()) {
         PopupItem it;
         it.original = toW(items[i].original);
         it.replacement = toW(items[i].edit.replacement);
@@ -490,11 +629,18 @@ void App::refreshPopup() {
         hidePopup();
         return;
     }
+    // a single-suggestion popup lives only as long as its suggestion
+    if (focus_ && (rewrite_.active || !sessionMatchesField() || field_->text != session_.text() ||
+                   !session_.isPending(*focus_))) {
+        hidePopup();
+        return;
+    }
     popup_.update(buildPopupModel());
 }
 
 void App::showPopup() {
     if (!field_) return;
+    focus_.reset();
     if (!badge_.visible()) refreshBadge();
     RECT a = badge_.visible() ? badge_.rect() : badgeAnchor();
     popup_.show(a, buildPopupModel());
@@ -504,7 +650,9 @@ void App::showPopup() {
 
 void App::hidePopup() {
     popup_.hide();
+    focus_.reset();
     updateActionHotkeys();
+    updateClickWatcher();
 }
 
 void App::updateActionHotkeys() {
@@ -581,25 +729,28 @@ void App::applyAll() {
 void App::applyCurrent() {
     if (!sessionMatchesField() || field_->text != session_.text()) return;
     std::u16string before = session_.text();
+    if (focus_) session_.select(*focus_);
     auto e = session_.acceptCurrent();
     if (!e) return;
     sendEdits({*e}, before);
     refreshBadge();
-    if (session_.pendingCount() == 0) hidePopup();
+    if (session_.pendingCount() == 0 || focus_) hidePopup();
     else refreshPopup();
 }
 
 void App::skipCurrent() {
     if (!sessionMatchesField()) return;
+    if (focus_) session_.select(*focus_);
     session_.skipCurrent();
     refreshBadge();
-    if (session_.pendingCount() == 0) hidePopup();
+    if (session_.pendingCount() == 0 || focus_) hidePopup();
     else refreshPopup();
     updateActionHotkeys();
 }
 
 void App::startRewrite(bool nextStyle) {
     if (!field_) return;
+    focus_.reset();
     RewriteStyle style = RewriteStyle::Clear;
     parseStyle(cfg_.rewriteStyle, style);
     if (nextStyle) {
@@ -731,6 +882,7 @@ void App::showTrayMenu() {
             worker_->cancelAll();
         }
         applyConfig();
+        updateUnderlines();
         uia_->requestRefresh();
     } else if (cmd == MenuExit) {
         DestroyWindow(hwnd_);
@@ -739,6 +891,7 @@ void App::showTrayMenu() {
     } else if (cmd == MenuReloadConfig) {
         loadConfig();
         applyConfig();
+        updateUnderlines();
         uia_->requestRefresh();
     } else if (cmd == MenuOpenModels) {
         ShellExecuteW(nullptr, L"open", modelsDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);

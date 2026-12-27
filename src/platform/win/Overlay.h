@@ -14,8 +14,11 @@ namespace gk::win {
 HBITMAP renderLogo(int size, bool dimmed);
 HICON makeLogoIcon(int size);
 
-// Badge size in device-independent pixels (scaled by monitor DPI).
+// Badge logo size in device-independent pixels (scaled by monitor DPI and badgeScale).
 constexpr int kBadgeSizeDip = 28;
+// The status indicator sits on the logo's top-right corner and sticks out past
+// it by this fraction of the logo size, up and to the right.
+constexpr float kBadgeMargin = 0.24f;
 
 enum class BadgeState { Hidden, Checking, Clean, Issues, Error };
 
@@ -29,16 +32,39 @@ public:
     void hide();
     bool visible() const { return visible_; }
     RECT rect() const;
+    void setScale(float s) { userScale_ = s; }
+    // Logo and full window size (logo plus the indicator overhang) at a DPI scale.
+    int logoSize(float dpiScale) const;
+    int outerSize(float dpiScale) const;
 
 private:
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
     void redraw();
+    float userScale_ = 1.0f;
+    int logo_ = kBadgeSizeDip;
     HWND hwnd_ = nullptr;
     std::function<void()> onClick_;
     BadgeState state_ = BadgeState::Hidden;
     int count_ = 0;
     int size_ = kBadgeSizeDip;
     POINT pos_{};
+    bool visible_ = false;
+};
+
+// Red straight, round-capped underlines under text ranges of another app's field. A layered,
+// click-through, non-activating window: mouse and keyboard go to the app below.
+class Underlines {
+public:
+    Underlines();
+    ~Underlines();
+    bool create(HINSTANCE inst);
+    void show(const std::vector<RECT>& rects);   // text rectangles, screen coords
+    void hide();
+    bool visible() const { return visible_; }
+
+private:
+    HWND hwnd_ = nullptr;
+    std::vector<RECT> rects_;
     bool visible_ = false;
 };
 
@@ -65,14 +91,18 @@ public:
     Popup();
     ~Popup();
     bool create(HINSTANCE inst, std::function<void(int)> onItemClick);
-    void show(const RECT& anchor, const PopupModel& model);  // anchor = badge rect
+    // anchor = badge rect (popup right-aligned to it), or with alignLeft a word
+    // rect (popup starts under the word).
+    void show(const RECT& anchor, const PopupModel& model, bool alignLeft = false);
     void update(const PopupModel& model);
     void hide();
     bool visible() const { return visible_; }
+    RECT rect() const;
 
 private:
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
     void layoutAndPaint();
+    bool alignLeft_ = false;
     HWND hwnd_ = nullptr;
     std::function<void(int)> onItemClick_;
     PopupModel model_;

@@ -9,6 +9,7 @@
 #include <shlwapi.h>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 #pragma comment(lib, "gdiplus.lib")
@@ -22,6 +23,7 @@ namespace {
 
 constexpr wchar_t kBadgeClass[] = L"GrammatikBadge";
 constexpr wchar_t kPopupClass[] = L"GrammatikPopup";
+constexpr wchar_t kUnderlineClass[] = L"GrammatikUnderlines";
 
 ULONG_PTR g_gdiplusToken = 0;
 void ensureGdiplus() {
@@ -145,17 +147,31 @@ RECT Badge::rect() const {
     return {pos_.x, pos_.y, pos_.x + size_, pos_.y + size_};
 }
 
+int Badge::logoSize(float dpiScale) const {
+    return std::max(8, (int)std::lround(kBadgeSizeDip * dpiScale * userScale_));
+}
+
+int Badge::outerSize(float dpiScale) const {
+    int logo = logoSize(dpiScale);
+    return logo + (int)std::lround(logo * kBadgeMargin);
+}
+
 void Badge::show(const RECT& anchor, BadgeState state, int count) {
     if (state == BadgeState::Hidden) return hide();
     POINT c{anchor.right, (anchor.top + anchor.bottom) / 2};
     float scale = dpiScaleAt(c);
-    size_ = (int)std::lround(kBadgeSizeDip * scale);
+    const int logo = logoSize(scale), outer = outerSize(scale);
+    const bool resized = logo != logo_ || outer != size_;
+    logo_ = logo;
+    size_ = outer;
+    // The logo (bottom-left of the window) is centred on the line; the
+    // indicator overhang goes above it.
     int lineH = anchor.bottom - anchor.top;
-    POINT p{anchor.right + (int)std::lround(6 * scale), anchor.top + (lineH - size_) / 2};
+    POINT p{anchor.right + (int)std::lround(6 * scale), anchor.top + (lineH - logo) / 2 - (outer - logo)};
     RECT wa = workAreaFor(anchor);
     p.x = std::clamp(p.x, wa.left, (LONG)(wa.right - size_));
     p.y = std::clamp(p.y, wa.top, (LONG)(wa.bottom - size_));
-    bool changed = !visible_ || state != state_ || count != count_ || p.x != pos_.x || p.y != pos_.y;
+    bool changed = !visible_ || resized || state != state_ || count != count_ || p.x != pos_.x || p.y != pos_.y;
     state_ = state;
     count_ = count;
     pos_ = p;
@@ -186,13 +202,16 @@ void Badge::redraw() {
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
         const bool dim = state_ == BadgeState::Checking || state_ == BadgeState::Error;
-        drawLogo(g, 0, 0, (float)s, (float)s, dim ? 120 : 255);
+        const float L = (float)logo_;
+        drawLogo(g, 0, (float)(s - logo_), L, L, dim ? 120 : 255);
 
+        // Indicators: top-right corner of the window, overlapping only the
+        // logo's corner.
         if (state_ == BadgeState::Issues && count_ > 0) {
-            float d = s * 0.58f;
-            float x = s - d, y = 0;
+            float d = L * 0.56f;
+            float x = s - d - 0.5f, y = 0.5f;
             Gdiplus::SolidBrush red(Gdiplus::Color(255, 0xE5, 0x39, 0x35));
-            Gdiplus::Pen ring(Gdiplus::Color(255, 255, 255, 255), std::max(1.f, s / 24.f));
+            Gdiplus::Pen ring(Gdiplus::Color(255, 255, 255, 255), std::max(1.f, L / 24.f));
             g.FillEllipse(&red, x, y, d, d);
             g.DrawEllipse(&ring, x, y, d, d);
             std::wstring num = count_ > 9 ? L"9+" : std::to_wstring(count_);
@@ -204,15 +223,17 @@ void Badge::redraw() {
             Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
             g.DrawString(num.c_str(), -1, &f, Gdiplus::RectF(x, y + d * 0.02f, d, d), &sf, &white);
         } else if (state_ == BadgeState::Clean) {
-            float d = s * 0.36f;
+            float d = L * 0.36f;
+            float x = s - d - 0.5f - L * 0.06f, y = 0.5f + L * 0.06f;
             Gdiplus::SolidBrush green(Gdiplus::Color(255, 0x2E, 0xAD, 0x5B));
-            Gdiplus::Pen ring(Gdiplus::Color(255, 255, 255, 255), std::max(1.f, s / 24.f));
-            g.FillEllipse(&green, s - d - 0.5f, s - d - 0.5f, d, d);
-            g.DrawEllipse(&ring, s - d - 0.5f, s - d - 0.5f, d, d);
+            Gdiplus::Pen ring(Gdiplus::Color(255, 255, 255, 255), std::max(1.f, L / 24.f));
+            g.FillEllipse(&green, x, y, d, d);
+            g.DrawEllipse(&ring, x, y, d, d);
         } else if (state_ == BadgeState::Checking) {
-            float d = s * 0.30f;
+            float d = L * 0.30f;
+            float x = s - d - 0.5f - L * 0.08f, y = 0.5f + L * 0.08f;
             Gdiplus::SolidBrush amber(Gdiplus::Color(255, 0xF5, 0xA6, 0x23));
-            g.FillEllipse(&amber, s - d - 0.5f, s - d - 0.5f, d, d);
+            g.FillEllipse(&amber, x, y, d, d);
         }
     }
     HDC screen = GetDC(nullptr);
@@ -242,6 +263,96 @@ LRESULT CALLBACK Badge::wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+// ---------------------------------------------------------------- Underlines
+
+Underlines::Underlines() = default;
+Underlines::~Underlines() {
+    if (hwnd_) DestroyWindow(hwnd_);
+}
+
+bool Underlines::create(HINSTANCE inst) {
+    ensureGdiplus();
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = inst;
+    wc.lpszClassName = kUnderlineClass;
+    RegisterClassExW(&wc);
+    hwnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                            kUnderlineClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
+    return hwnd_ != nullptr;
+}
+
+void Underlines::show(const std::vector<RECT>& rects) {
+    if (!hwnd_) return;
+    if (rects.empty()) return hide();
+    if (visible_ && rects.size() == rects_.size() && memcmp(rects.data(), rects_.data(), rects.size() * sizeof(RECT)) == 0)
+        return;
+    rects_ = rects;
+
+    // A straight, round-capped bar resting on the bottom of each text rectangle.
+    // Whole-pixel thickness keeps its long edges crisp.
+    const float scale = dpiScaleAt({rects[0].left, rects[0].bottom});
+    const float width = std::max(2.0f, std::round(2.5f * scale));
+    const float pad = width / 2 + 1;
+    auto baseline = [&](const RECT& r) { return r.bottom - width / 2; };
+
+    RECT box{LONG_MAX, LONG_MAX, LONG_MIN, LONG_MIN};
+    for (auto& r : rects) {
+        box.left = std::min(box.left, r.left);
+        box.right = std::max(box.right, r.right);
+        box.top = std::min(box.top, (LONG)std::floor(baseline(r) - pad));
+        box.bottom = std::max(box.bottom, (LONG)std::ceil(baseline(r) + pad));
+    }
+    InflateRect(&box, 2, 0);
+    const int w = box.right - box.left, h = box.bottom - box.top;
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return hide();
+
+    void* bits = nullptr;
+    HBITMAP dib = createDib(w, h, &bits);
+    if (!dib) return hide();
+    memset(bits, 0, size_t(w) * h * 4);
+    {
+        Gdiplus::Bitmap b(w, h, w * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+        Gdiplus::Graphics g(&b);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::Pen pen(Gdiplus::Color(235, 0xE5, 0x39, 0x35), width);
+        pen.SetStartCap(Gdiplus::LineCapRound);
+        pen.SetEndCap(Gdiplus::LineCapRound);
+        for (auto& r : rects) {
+            const float x0 = (float)(r.left - box.left), x1 = (float)(r.right - box.left);
+            const float y = baseline(r) - box.top;
+            if (x1 - x0 < 2) continue;
+            // Caps extend half the width past each end; inset so they stay under the text.
+            const float inset = std::min(width / 2, (x1 - x0) / 2 - 0.5f);
+            g.DrawLine(&pen, x0 + inset, y, x1 - inset, y);
+        }
+    }
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HGDIOBJ old = SelectObject(mem, dib);
+    POINT pos{box.left, box.top};
+    SIZE sz{w, h};
+    POINT src{0, 0};
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UpdateLayeredWindow(hwnd_, screen, &pos, &sz, mem, &src, 0, &bf, ULW_ALPHA);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    DeleteObject(dib);
+    if (!visible_) {
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        visible_ = true;
+    }
+}
+
+void Underlines::hide() {
+    rects_.clear();
+    if (!visible_) return;
+    ShowWindow(hwnd_, SW_HIDE);
+    visible_ = false;
+}
+
 // ---------------------------------------------------------------- Popup
 
 Popup::Popup() = default;
@@ -267,8 +378,9 @@ bool Popup::create(HINSTANCE inst, std::function<void(int)> onItemClick) {
     return hwnd_ != nullptr;
 }
 
-void Popup::show(const RECT& anchor, const PopupModel& model) {
+void Popup::show(const RECT& anchor, const PopupModel& model, bool alignLeft) {
     anchor_ = anchor;
+    alignLeft_ = alignLeft;
     model_ = model;
     layoutAndPaint();
     if (!visible_) {
@@ -280,6 +392,12 @@ void Popup::show(const RECT& anchor, const PopupModel& model) {
 void Popup::update(const PopupModel& model) {
     model_ = model;
     if (visible_) layoutAndPaint();
+}
+
+RECT Popup::rect() const {
+    RECT r{};
+    if (visible_) GetWindowRect(hwnd_, &r);
+    return r;
 }
 
 void Popup::hide() {
@@ -364,9 +482,10 @@ void Popup::layoutAndPaint() {
     }
     const int height = titleH + contentH + (hintsH ? hintsH + S(14) : S(4)) + S(4);
 
-    // ---- position: below the badge, right-aligned; flip above if needed
+    // ---- position: below the anchor (right-aligned to the badge, or starting
+    // under the word); flip above if needed
     RECT wa = workAreaFor(anchor_);
-    int x = anchor_.right - width;
+    int x = alignLeft_ ? anchor_.left : anchor_.right - width;
     int y = anchor_.bottom + S(4);
     if (y + height > wa.bottom) y = anchor_.top - height - S(4);
     x = std::clamp(x, (int)wa.left + S(4), (int)wa.right - width - S(4));

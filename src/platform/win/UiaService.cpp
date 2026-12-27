@@ -43,6 +43,29 @@ bool rectFromArray(SAFEARRAY* sa, RECT& out) {
     return ok;
 }
 
+// All rectangles of a range (one per line it spans), in screen coordinates.
+void allRangeRects(IUIAutomationTextRange* r, std::vector<RECT>& out) {
+    SAFEARRAY* sa = nullptr;
+    if (FAILED(r->GetBoundingRectangles(&sa)) || !sa) return;
+    double* data = nullptr;
+    LONG lb = 0, ub = -1;
+    SafeArrayGetLBound(sa, 1, &lb);
+    SafeArrayGetUBound(sa, 1, &ub);
+    LONG n = ub - lb + 1;
+    if (n >= 4 && SUCCEEDED(SafeArrayAccessData(sa, (void**)&data))) {
+        for (LONG i = 0; i + 3 < n; i += 4) {
+            if (data[i + 2] <= 0 || data[i + 3] <= 0) continue;
+            out.push_back({(LONG)data[i], (LONG)data[i + 1], (LONG)(data[i] + data[i + 2]), (LONG)(data[i + 1] + data[i + 3])});
+        }
+        SafeArrayUnaccessData(sa);
+    }
+    SafeArrayDestroy(sa);
+}
+
+bool sameRects(const std::vector<RECT>& a, const std::vector<RECT>& b) {
+    return a.size() == b.size() && (a.empty() || memcmp(a.data(), b.data(), a.size() * sizeof(RECT)) == 0);
+}
+
 bool rangeRect(IUIAutomationTextRange* r, RECT& out) {
     SAFEARRAY* sa = nullptr;
     if (FAILED(r->GetBoundingRectangles(&sa))) return false;
@@ -266,6 +289,33 @@ struct UiaService::Impl {
         return false;
     }
 
+    // Screen rectangles of the given ranges of `text`, clipped to `clip` (the
+    // field), so text scrolled out of view is not underlined.
+    // `index` receives, per rectangle, the index of the range it belongs to.
+    std::vector<RECT> underlineRects(Focused& f, const std::u16string& text,
+                                     const std::vector<std::pair<size_t, size_t>>& ranges, const RECT& clip,
+                                     std::vector<size_t>& index) {
+        std::vector<RECT> out, parts;
+        index.clear();
+        if (!f.text) return out;
+        for (size_t i = 0; i < ranges.size(); ++i) {
+            auto [start, len] = ranges[i];
+            if (len == 0 || start + len > text.size()) continue;
+            auto r = locate(f, start, len, text.substr(start, len));
+            if (!r) continue;
+            parts.clear();
+            allRangeRects(r.Get(), parts);
+            for (auto& p : parts) {
+                RECT c{};
+                if (IntersectRect(&c, &p, &clip)) {
+                    out.push_back(c);
+                    index.push_back(i);
+                }
+            }
+        }
+        return out;
+    }
+
     // Finds the text range for [start, start+len) and checks it contains `expected`.
     ComPtr<IUIAutomationTextRange> locate(Focused& f, size_t start, size_t len, const std::u16string& expected) {
         ComPtr<IUIAutomationTextRange> doc, r;
@@ -343,6 +393,20 @@ void UiaService::requestSelection(uint64_t token, uint64_t fieldId) {
     cv_.notify_one();
 }
 
+uint64_t UiaService::setUnderlines(uint64_t fieldId, std::u16string text, std::vector<std::pair<size_t, size_t>> ranges) {
+    uint64_t gen;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        gen = ++underline_.generation;
+        underline_.fieldId = fieldId;
+        underline_.text = std::move(text);
+        underline_.ranges = std::move(ranges);
+        underlineWake_ = true;
+    }
+    cv_.notify_one();
+    return gen;
+}
+
 void UiaService::requestRefresh() {
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -373,7 +437,10 @@ void UiaService::run() {
         bool haveCmd = false;
         {
             std::unique_lock<std::mutex> lk(mu_);
-            cv_.wait_for(lk, std::chrono::milliseconds(kPollMs), [&] { return stop_ || !commands_.empty() || forceRefresh_; });
+            cv_.wait_for(lk, std::chrono::milliseconds(kPollMs), [&] {
+                return stop_ || !commands_.empty() || forceRefresh_ || underlineWake_;
+            });
+            underlineWake_ = false;
             if (stop_) break;
             if (!commands_.empty()) {
                 cmd = std::move(commands_.front());
@@ -399,6 +466,12 @@ void UiaService::poll() {
         std::lock_guard<std::mutex> lk(mu_);
         ignored = ignoredApps_;
     }
+    UnderlineRequest ul;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (underline_.generation != underlineGen_ || !underline_.ranges.empty()) ul = underline_;
+        else ul.generation = underline_.generation;
+    }
     Impl::Focused f;
     std::wstring process;
     if (!impl_->getFocused(f, ignored, &process)) {
@@ -407,6 +480,7 @@ void UiaService::poll() {
         DWORD fgPid = 0;
         GetWindowThreadProcessId(fg, &fgPid);
         if (fgPid == GetCurrentProcessId()) return;
+        underlineRects_.clear();
         if (lastValid_ && last_.fieldId != 0) {
             last_ = FieldSnapshot{};
             PostMessageW(notify_, msgBase_ + 0, 0, 0);
@@ -428,6 +502,28 @@ void UiaService::poll() {
     bool changed = !lastValid_ || last_.fieldId != snap->fieldId || last_.text != snap->text ||
                    memcmp(&last_.fieldRect, &snap->fieldRect, sizeof(RECT)) != 0 ||
                    memcmp(&last_.caretRect, &snap->caretRect, sizeof(RECT)) != 0 || last_.hasCaret != snap->hasCaret;
+
+    // Underlines: recompute when the request or the field changed, and about
+    // once a second otherwise, to follow scrolling inside the field.
+    const bool requestChanged = ul.generation != underlineGen_;
+    ++underlineTick_;
+    if (requestChanged || changed || (!ul.ranges.empty() && underlineTick_ % 5 == 0)) {
+        std::vector<RECT> rects;
+        std::vector<size_t> index;
+        if (!ul.ranges.empty() && ul.fieldId == snap->fieldId && ul.text == snap->text)
+            rects = impl_->underlineRects(f, ul.text, ul.ranges, snap->fieldRect, index);
+        if (requestChanged || !sameRects(rects, underlineRects_)) {
+            underlineGen_ = ul.generation;
+            underlineRects_ = rects;
+            auto msg = std::make_unique<UnderlineRects>();
+            msg->generation = ul.generation;
+            msg->fieldId = snap->fieldId;
+            msg->rects = std::move(rects);
+            msg->range = std::move(index);
+            PostMessageW(notify_, msgBase_ + 3, 0, (LPARAM)msg.release());
+        }
+    }
+
     if (!changed) return;
     last_ = *snap;
     lastValid_ = true;

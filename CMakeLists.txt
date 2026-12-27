@@ -72,6 +72,7 @@ if (GRAMMATIK_BUILD_APP AND WIN32)
         src/app/App.cpp
         src/app/Worker.cpp
         src/platform/win/UiaService.cpp
+        src/platform/win/ClickWatcher.cpp
         src/platform/win/Hotkeys.cpp
         src/platform/win/Overlay.cpp
         src/platform/win/TrayIcon.cpp

@@ -23,6 +23,8 @@ struct Config {
     int debounceMs = 700;
     int maxTextLength = 4000;     // chars; longer fields are not checked automatically
     std::string rewriteStyle = "clear";
+    bool underlines = true;        // red underline under words that have a suggestion
+    double badgeScale = 1.0;      // size of the badge next to the line, 0.5..3
     HotkeyConfig hotkeys;
     std::vector<std::string> ignoredApps = {"keepass.exe", "1password.exe", "bitwarden.exe", "mstsc.exe"};
     bool verboseLog = false;

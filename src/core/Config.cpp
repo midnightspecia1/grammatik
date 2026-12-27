@@ -42,6 +42,8 @@ Config Config::load(const std::string& path, bool* existed) {
     get(j, "debounceMs", c.debounceMs);
     get(j, "maxTextLength", c.maxTextLength);
     get(j, "rewriteStyle", c.rewriteStyle);
+    get(j, "underlines", c.underlines);
+    get(j, "badgeScale", c.badgeScale);
     get(j, "ignoredApps", c.ignoredApps);
     get(j, "verboseLog", c.verboseLog);
     if (auto it = j.find("hotkeys"); it != j.end() && it->is_object()) {
@@ -53,6 +55,8 @@ Config Config::load(const std::string& path, bool* existed) {
     }
     if (c.contextSize < 512) c.contextSize = 512;
     if (c.debounceMs < 100) c.debounceMs = 100;
+    if (!(c.badgeScale >= 0.5)) c.badgeScale = 0.5;   // also catches NaN
+    if (c.badgeScale > 3.0) c.badgeScale = 3.0;
     return c;
 }
 
@@ -68,6 +72,8 @@ bool Config::save(const std::string& path) const {
         {"debounceMs", debounceMs},
         {"maxTextLength", maxTextLength},
         {"rewriteStyle", rewriteStyle},
+        {"underlines", underlines},
+        {"badgeScale", badgeScale},
         {"ignoredApps", ignoredApps},
         {"verboseLog", verboseLog},
         {"hotkeys",
