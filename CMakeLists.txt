@@ -8,9 +8,22 @@ option(GRAMMATIK_BUILD_CLI   "Build grammatik-cli"                          ON)
 option(GRAMMATIK_BUILD_TESTS "Build unit tests"                             ON)
 option(GRAMMATIK_VULKAN      "Enable Vulkan GPU backend in llama.cpp"       OFF)
 option(GRAMMATIK_CUDA        "Enable CUDA GPU backend in llama.cpp"         OFF)
+option(GRAMMATIK_PORTABLE    "Build for any x64 CPU (used by the installer)" OFF)
 
-# ---- llama.cpp (static, library only) ----
-set(BUILD_SHARED_LIBS     OFF CACHE BOOL "" FORCE)
+# ---- llama.cpp (library only) ----
+if (GRAMMATIK_PORTABLE)
+    # llama.cpp as DLLs, with one CPU backend per instruction set (SSE4.2 ... AVX-512).
+    # The best one for the machine is picked at startup.
+    set(BUILD_SHARED_LIBS     ON  CACHE BOOL "" FORCE)
+    set(GGML_BACKEND_DL       ON  CACHE BOOL "" FORCE)
+    set(GGML_CPU_ALL_VARIANTS ON  CACHE BOOL "" FORCE)
+    set(GGML_NATIVE           OFF CACHE BOOL "" FORCE)
+    # keep the DLLs and the exe in one folder
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+else()
+    set(BUILD_SHARED_LIBS     OFF CACHE BOOL "" FORCE)
+    set(GGML_NATIVE           ON  CACHE BOOL "")
+endif()
 set(LLAMA_BUILD_COMMON    ON  CACHE BOOL "" FORCE)   # jinja chat templates
 set(LLAMA_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS     OFF CACHE BOOL "" FORCE)
@@ -19,7 +32,6 @@ set(LLAMA_BUILD_SERVER    OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_APP       OFF CACHE BOOL "" FORCE)
 set(LLAMA_OPENSSL         OFF CACHE BOOL "" FORCE)
 set(LLAMA_ALL_WARNINGS    OFF CACHE BOOL "" FORCE)
-set(GGML_NATIVE           ON  CACHE BOOL "")
 set(GGML_VULKAN ${GRAMMATIK_VULKAN} CACHE BOOL "" FORCE)
 set(GGML_CUDA   ${GRAMMATIK_CUDA}   CACHE BOOL "" FORCE)
 add_subdirectory(third_party/llama.cpp EXCLUDE_FROM_ALL)

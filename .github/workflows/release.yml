@@ -1,0 +1,63 @@
+# Pushing a tag like v0.1.0 builds the installer and publishes it as a GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check that the tag matches the version in CMakeLists.txt
+        run: |
+          $null = (Get-Content CMakeLists.txt -Raw) -match 'project\(grammatik VERSION ([\d.]+)'
+          if ("v$($Matches[1])" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME, but version $($Matches[1])" }
+
+      - name: Build the installer
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+
+      - name: Unit tests
+        run: |
+          cmake --build build-portable --config Release --parallel --target grammatik-tests
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          ctest --test-dir build-portable -C Release --output-on-failure
+          if ($LASTEXITCODE) { throw 'Tests failed' }
+
+      - name: Install and start the app
+        run: |
+          $setup = (Get-Item out\Grammatik-Setup-*.exe).FullName
+          $app = Join-Path $env:RUNNER_TEMP 'Grammatik'
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/MODEL=none', "/DIR=$app" -PassThru -Wait
+          if ($p.ExitCode) { throw "Setup exit code $($p.ExitCode)" }
+          $g = Start-Process "$app\grammatik.exe" -WorkingDirectory $app -PassThru
+          Start-Sleep 10
+          if ($g.HasExited) { throw "The app exited with code $($g.ExitCode)" }
+          Stop-Process -Id $g.Id
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-Item out\Grammatik-Setup-*.exe
+          $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          @"
+          Download ``$($setup.Name)`` below and run it (Windows 10/11, 64-bit, no admin rights needed). Setup downloads a language model (3-5 GB, once); after that Grammatik works offline.
+
+          The installer is not code-signed, so Windows SmartScreen may warn about it: choose **More info**, then **Run anyway**.
+
+          SHA-256: ``$sha``
+          "@ | Set-Content notes.md
+          gh release create $env:GITHUB_REF_NAME $setup.FullName --verify-tag --title "Grammatik $env:GITHUB_REF_NAME" --notes-file notes.md
+          if ($LASTEXITCODE) { throw 'Release failed' }

@@ -29,7 +29,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argc >= 3 && std::wstring(argv[1]) == L"--render-logo")
         return renderLogoPng(argv[2], argc >= 4 ? _wtoi(argv[3]) : 256);
-    HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\GrammatikSingleInstance");
+    HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\GrammatikSingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         MessageBoxW(nullptr, L"Grammatik is already running (see the tray icon).", L"Grammatik", MB_ICONINFORMATION);
         return 0;

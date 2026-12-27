@@ -8,6 +8,12 @@
 
 ---
 
+## Installation
+
+Download `Grammatik-Setup-<version>.exe` from [Releases](https://github.com/midnightspecia1/grammatik/releases/latest) and run it (Windows 10/11, 64-bit). It needs no admin rights and nothing else has to be installed: llama.cpp and the Visual C++ runtime are included. Setup suggests a model that suits your computer and downloads it (3–5 GB, once).
+
+To install without internet, put a `.gguf` model file next to the setup file; it is copied instead of downloaded.
+
 ## How it works
 
 1. Type in any text field: a messenger, a browser, email, Notepad.
@@ -80,6 +86,16 @@ GPU acceleration:
 - CUDA: `-DGRAMMATIK_CUDA=ON`, requires the CUDA Toolkit.
 
 Without a GPU everything runs on the CPU.
+
+### Building the installer
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+The result is `out\Grammatik-Setup-<version>.exe`; the version comes from `CMakeLists.txt`. The script makes a separate portable build (`-DGRAMMATIK_PORTABLE=ON`): llama.cpp picks the code for the user's CPU at startup, whereas the regular build is tuned to the CPU it was built on. Inno Setup is downloaded automatically.
+
+To publish a release, change the version in `CMakeLists.txt`, commit, and push a matching tag (`git tag v0.2.0`, `git push origin v0.2.0`). GitHub Actions builds the installer and adds it to Releases.
 
 ### Testing without the UI
 
